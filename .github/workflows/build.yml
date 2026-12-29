@@ -1,26 +1,76 @@
-name: Build APK
+name: Build MusicWall APK
+
 on:
-  push:
-    branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      zip_url:
+        description: 'URL directa al ZIP (opcional; si se deja vacío, usa el ZIP de la raíz del repositorio)'
+        required: false
+        type: string
+  push:
+    paths:
+      - 'MusicWall-1.4-dev.zip'
+      - '.github/workflows/build.yml'
+
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Preparar Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.7
-      - name: Descomprimir y compilar
+          java-version: '17'
+
+      - name: Obtener ZIP del proyecto
+        env:
+          ZIP_URL: ${{ inputs.zip_url }}
+        shell: bash
         run: |
-          unzip -q MusicWall.zip
-          cd MusicWall
-          gradle :app:assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
+          set -euo pipefail
+          if [[ -n "${ZIP_URL:-}" ]]; then
+            curl --fail --location --retry 3 "$ZIP_URL" --output /tmp/musicwall.zip
+          else
+            ZIP_FILE="$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f -iname '*.zip' -print -quit)"
+            if [[ -z "$ZIP_FILE" ]]; then
+              echo "No se encontró un ZIP en la raíz del repositorio. Agregá MusicWall-1.4-dev.zip o indicá zip_url al ejecutar el workflow."
+              exit 1
+            fi
+            cp "$ZIP_FILE" /tmp/musicwall.zip
+          fi
+          unzip -t /tmp/musicwall.zip
+
+      - name: Descomprimir proyecto
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/musicwall-src"
+          unzip -q /tmp/musicwall.zip -d "$RUNNER_TEMP/musicwall-src"
+          GRADLEW="$(find "$RUNNER_TEMP/musicwall-src" -type f -name gradlew -print -quit)"
+          if [[ -z "$GRADLEW" ]]; then
+            echo "El ZIP no contiene un proyecto Gradle con gradlew."
+            exit 1
+          fi
+          echo "PROJECT_DIR=$(dirname "$GRADLEW")" >> "$GITHUB_ENV"
+
+      - name: Compilar APK debug
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:assembleDebug --stacktrace
+
+      - name: Publicar APK
+        uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: MusicWall/app/build/outputs/apk/debug/app-debug.apk
+          name: MusicWall-debug-apk
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
